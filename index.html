@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>نظام حضور أشبال - تحكم يدوي كامل</title>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <style>
+        :root { --primary: #1a2a3a; --accent: #3498db; --success: #2ecc71; --bg: #f4f7f6; }
+        body { font-family: 'Segoe UI', Tahoma, sans-serif; background: var(--bg); margin: 0; padding-bottom: 80px; }
+        .container { max-width: 1200px; margin: auto; padding: 15px; }
+        .card { background: white; border-radius: 15px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); margin-bottom: 20px; }
+        .header-bar { background: var(--accent); color: white; padding: 15px; border-radius: 12px; margin-bottom: 15px; display: flex; justify-content: space-between; align-items: center; }
+        select { padding: 10px; border-radius: 8px; border: none; font-weight: bold; }
+        #reader { width: 100%; max-width: 500px; margin: auto; border-radius: 15px; border: 5px solid var(--primary); overflow: hidden; }
+        
+        .table-wrapper { overflow-x: auto; margin-top: 15px; }
+        table { width: 100%; border-collapse: collapse; background: white; min-width: 900px; }
+        th, td { border: 1px solid #eee; padding: 10px 5px; text-align: center; font-size: 13px; }
+        th { background: var(--primary); color: white; }
+        
+        /* تصميم المربعات القابلة للضغط */
+        .day-cell { cursor: pointer; transition: 0.2s; user-select: none; font-weight: bold; }
+        .day-cell:hover { background: #f0f0f0; }
+        .is-present { background: #2ecc71 !important; color: white !important; }
+        
+        .bottom-nav { background: var(--primary); color: white; display: flex; position: fixed; bottom: 0; width: 100%; height: 70px; z-index: 1000; }
+        .nav-btn { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer; opacity: 0.6; }
+        .nav-btn.active { opacity: 1; border-top: 4px solid var(--accent); }
+        .btn { padding: 12px; border-radius: 8px; border: none; cursor: pointer; font-weight: bold; width: 100%; margin-top: 10px; }
+        
+        @media print {
+            .no-print, .bottom-nav { display: none !important; }
+            body { background: white; }
+            .card { box-shadow: none; border: 1px solid #ccc; }
+            .is-present { background: #d4edda !important; color: black !important; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header-bar no-print">
+        <span>الفصل:</span>
+        <select id="classSelector" onchange="switchClass()"></select>
+    </div>
+
+    <div id="page-scan" class="page">
+        <div class="card" style="text-align: center;">
+            <div id="reader"></div>
+            <div id="scan-status" style="margin-top:10px; font-weight:bold;">📸 جاهز للمسح الضوئي...</div>
+        </div>
+    </div>
+
+    <div id="page-admin" class="page" style="display: none;">
+        <div class="card no-print">
+            <h3>👥 إضافة أسماء (كل اسم في سطر)</h3>
+            <textarea id="bulk-names" style="width:100%; height:80px; padding:10px; border-radius:8px;"></textarea>
+            <button class="btn" style="background:var(--success); color:white;" onclick="bulkAdd()">إضافة الأسماء 🚀</button>
+        </div>
+
+        <div class="card">
+            <h3>📅 كشف الحضور (اضغط على أي مربع للتعديل)</h3>
+            <div class="table-wrapper">
+                <table>
+                    <thead><tr id="thead-row"></tr></thead>
+                    <tbody id="tbody-rows"></tbody>
+                </table>
+            </div>
+            <button class="btn no-print" style="background:var(--accent); color:white; margin-top:20px;" onclick="window.print()">تحميل PDF / طباعة 🖨️</button>
+        </div>
+    </div>
+</div>
+
+<nav class="bottom-nav no-print">
+    <div class="nav-btn active" onclick="showPage('scan', this)"><span>📸</span><span>الكاميرا</span></div>
+    <div class="nav-btn" onclick="showPage('admin', this)"><span>📊</span><span>الجدول</span></div>
+</nav>
+
+<script>
+    let appData = JSON.parse(localStorage.getItem('ASHBAL_V5')) || {
+        activeClass: "أشبال",
+        classes: { "أشبال": { members: [], logs: {} } }
+    };
+
+    function save() { localStorage.setItem('ASHBAL_V5', JSON.stringify(appData)); refreshUI(); }
+
+    function showPage(p, btn) {
+        document.querySelectorAll('.page').forEach(pg => pg.style.display = 'none');
+        document.getElementById('page-'+p).style.display = 'block';
+        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        if(p === 'admin') refreshUI();
+    }
+
+    function bulkAdd() {
+        let lines = document.getElementById('bulk-names').value.split('\n');
+        let current = appData.classes[appData.activeClass];
+        lines.forEach(l => { if(l.trim() && !current.members.includes(l.trim())) current.members.push(l.trim()); });
+        document.getElementById('bulk-names').value = ''; save();
+    }
+
+    // وظيفة التبديل اليدوي (عند الضغط على المربع)
+    function togglePresence(name, day) {
+        let now = new Date();
+        let key = `${now.getFullYear()}-${now.getMonth()+1}-${day}`;
+        let current = appData.classes[appData.activeClass];
+        
+        if(!current.logs[name]) current.logs[name] = [];
+        
+        if(current.logs[name].includes(key)) {
+            // لو موجود شيله (غياب)
+            current.logs[name] = current.logs[name].filter(d => d !== key);
+        } else {
+            // لو مش موجود ضيفه (حضور)
+            current.logs[name].push(key);
+            notify();
+        }
+        save();
+    }
+
+    function notify() {
+        let ctx = new AudioContext(); let osc = ctx.createOscillator();
+        osc.connect(ctx.destination); osc.frequency.value = 1000;
+        osc.start(); osc.stop(ctx.currentTime + 0.1);
+        if(navigator.vibrate) navigator.vibrate(100);
+    }
+
+    function refreshUI() {
+        const current = appData.classes[appData.activeClass];
+        document.getElementById('classSelector').innerHTML = Object.keys(appData.classes).map(c => `<option value="${c}" ${c===appData.activeClass?'selected':''}>${c}</option>`).join('');
+        
+        let now = new Date(), m = now.getMonth(), y = now.getFullYear();
+        let totalDays = new Date(y, m+1, 0).getDate();
+        
+        let hHtml = '<th>الاسم</th>';
+        for(let i=1; i<=totalDays; i++) hHtml += `<th>${i}</th>`;
+        document.getElementById('thead-row').innerHTML = hHtml;
+
+        document.getElementById('tbody-rows').innerHTML = current.members.sort().map(name => {
+            let row = `<td><b>${name}</b></td>`;
+            for(let i=1; i<=totalDays; i++) {
+                let ok = current.logs[name] && current.logs[name].includes(`${y}-${m+1}-${i}`);
+                row += `<td class="day-cell ${ok?'is-present':''}" onclick="togglePresence('${name}', ${i})">${ok ? '✔' : '-'}</td>`;
+            }
+            return `<tr>${row}</tr>`;
+        }).join('');
+    }
+
+    const scanner = new Html5QrcodeScanner("reader", { fps: 15, qrbox: 250 });
+    scanner.render(text => {
+        let name = text.trim();
+        let current = appData.classes[appData.activeClass];
+        if(current.members.includes(name)) {
+            let d = new Date().getDate();
+            let key = `${new Date().getFullYear()}-${new Date().getMonth()+1}-${d}`;
+            if(!current.logs[name]) current.logs[name] = [];
+            if(!current.logs[name].includes(key)) {
+                current.logs[name].push(key);
+                document.getElementById('scan-status').innerText = "✅ تم تسجيل: " + name;
+                notify(); save();
+            }
+        }
+    });
+
+    function switchClass() { appData.activeClass = document.getElementById('classSelector').value; save(); }
+    refreshUI();
+</script>
+</body>
+</html>
